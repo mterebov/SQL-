@@ -1,0 +1,7 @@
+.env
+.env.bak-*
+pgdata/
+*.dump
+.idea/
+.vscode/
+.DS_Store
