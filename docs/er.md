@@ -2,15 +2,16 @@
 
 В документе представлены концептуальная и логическая ER-модели базы данных системы бронирования пространств и услуг сети коворкингов **«Coworking Hub»**, а также обоснование ключевых проектных решений.
 
-### Используемая нотация (Crow's Foot в Mermaid `erDiagram`)
+### Используемая нотация (Crow's Foot)
 - `||` — ровно один (`1..1`, обязательное участие);
 - `|o` / `o|` — ноль или один (`0..1`, необязательное участие);
 - `|{` / `}|` — один или более (`1..N`, обязательное участие);
 - `o{` / `}o` — ноль или более (`0..N`, необязательное участие);
 - сплошная линия (`--`) — **идентифицирующая связь** (первичный ключ родительской сущности входит в составной первичный ключ дочерней);
-- пунктирная линия (`..`) — **неидентифицирующая связь** (внешний ключ является неключевым атрибутом дочерней сущности).
+- пунктирная линия (`..`) — **неидентифицирующая связь** (внешний ключ является неключевым атрибутом дочерней сущности);
+- двойная внешняя рамка на векторных диаграммах — **слабая сущность** (`user_phone`, `payment_item`).
 
-> **Примечание о типах данных в Mermaid:** в синтаксисе `erDiagram` указаны базовые имена типов (`numeric`, `char`, `bigint` и т. д.) без параметров в скобках. Точные типы PostgreSQL (`BIGSERIAL`, `NUMERIC(10,2)`, `CHAR(3)`, `TSTZRANGE`) и ограничения приведены в разделе 3.
+> **Форматы диаграмм:** основные векторные диаграммы (`er_conceptual.svg`, `er_logical.svg`) отображают точные типы PostgreSQL (`BIGSERIAL`, `NUMERIC(10,2)`, `CHAR(3)`, `TSTZRANGE`), правила `ON DELETE` и связи строго от поля к полю. Дополнительно приведены исходник [docs/er.dbml](./er.dbml) для [dbdiagram.io](https://dbdiagram.io/d) и текстовые блоки Mermaid `erDiagram` (в них синтаксис допускает только базовые имена типов без параметров в скобках).
 
 ---
 
@@ -21,6 +22,11 @@
 - между `BOOKING` и `AMENITY` действует прямая связь **M:N** (`включает (M:N)`), обладающая собственными атрибутами количества и цены на момент бронирования;
 - сущность `SPACE` имеет **рекурсивную связь** иерархии локаций;
 - сущность `PAYMENT_ITEM` является **слабой сущностью**, идентифицируемой через `PAYMENT`.
+
+![Концептуальная ER-диаграмма (Crow's Foot)](./er_conceptual.svg)
+
+<details>
+<summary>Исходный код в Mermaid <code>erDiagram</code></summary>
 
 ```mermaid
 erDiagram
@@ -76,14 +82,16 @@ erDiagram
         numeric line_amount
     }
 
-    SPACE |o..o{ SPACE : "содержит (иерархия)"
-    SPACE ||..o{ BOOKING : "бронируется в"
-    APP_USER ||..o{ BOOKING : "создаёт"
-    APP_USER |o..o{ BOOKING : "оформляет check-in"
-    BOOKING }o..o{ AMENITY : "включает (M:N)"
-    BOOKING ||..o{ PAYMENT : "оплачивается через"
-    PAYMENT ||--|{ PAYMENT_ITEM : "состоит из"
+    SPACE |o..o{ SPACE : "содержит (иерархия, space_id)"
+    SPACE ||..o{ BOOKING : "бронируется в (space_id)"
+    APP_USER ||..o{ BOOKING : "создаёт (user_id)"
+    APP_USER |o..o{ BOOKING : "оформляет check-in (user_id)"
+    BOOKING }o..o{ AMENITY : "включает M:N (booking_id <-> amenity_id: quantity, unit_price_at_booking)"
+    BOOKING ||..o{ PAYMENT : "оплачивается через (booking_id)"
+    PAYMENT ||--|{ PAYMENT_ITEM : "состоит из (payment_id -> item_no)"
 ```
+
+</details>
 
 При переходе от концептуальной модели к логической выполняются два обязательных преобразования:
 1. **Приведение к 1НФ:** многозначный атрибут `APP_USER.phones` выносится в слабую сущность `USER_PHONE` с составным ключом `(user_id, phone)`.
@@ -93,7 +101,14 @@ erDiagram
 
 ## 2. Полная логическая ER-диаграмма
 
-Логическая модель включает все 8 сущностей реляционного ядра с точным перечнем столбцов, ключей (`PK`, `FK`, `UK`) и связей.
+Логическая модель включает все 8 сущностей реляционного ядра с точным перечнем столбцов, типов PostgreSQL, ключей (`PK`, `FK`, `UK`), правил `ON DELETE` и связей строго от поля к полю.
+
+![Логическая ER-диаграмма со связями по полям (Crow's Foot)](./er_logical.svg)
+
+> Интерактивная схема также доступна в формате DBML — [docs/er.dbml](./er.dbml) (достаточно вставить содержимое файла на [dbdiagram.io](https://dbdiagram.io/d)).
+
+<details>
+<summary>Исходный код в Mermaid <code>erDiagram</code></summary>
 
 ```mermaid
 erDiagram
@@ -170,16 +185,18 @@ erDiagram
         numeric line_amount "неотрицательное"
     }
 
-    APP_USER ||--o{ USER_PHONE : "имеет телефон"
-    SPACE |o..o{ SPACE : "содержит (parent_space_id)"
-    SPACE ||..o{ BOOKING : "бронируется в"
-    APP_USER ||..o{ BOOKING : "создаёт (user_id)"
-    APP_USER |o..o{ BOOKING : "оформляет check-in (checked_in_by)"
-    BOOKING ||--o{ BOOKING_AMENITY : "включает"
-    AMENITY ||--o{ BOOKING_AMENITY : "добавлена в"
-    BOOKING ||..o{ PAYMENT : "оплачивается через"
-    PAYMENT ||--|{ PAYMENT_ITEM : "детализируется в"
+    APP_USER ||--o{ USER_PHONE : "имеет телефон (user_id -> user_phone.user_id)"
+    SPACE |o..o{ SPACE : "содержит (space_id -> space.parent_space_id)"
+    SPACE ||..o{ BOOKING : "бронируется в (space_id -> booking.space_id)"
+    APP_USER ||..o{ BOOKING : "создаёт (user_id -> booking.user_id)"
+    APP_USER |o..o{ BOOKING : "оформляет check-in (user_id -> booking.checked_in_by)"
+    BOOKING ||--o{ BOOKING_AMENITY : "включает (booking_id -> booking_amenity.booking_id)"
+    AMENITY ||--o{ BOOKING_AMENITY : "добавлена в (amenity_id -> booking_amenity.amenity_id)"
+    BOOKING ||..o{ PAYMENT : "оплачивается через (booking_id -> payment.booking_id)"
+    PAYMENT ||--|{ PAYMENT_ITEM : "детализируется в (payment_id -> payment_item.payment_id)"
 ```
+
+</details>
 
 ---
 

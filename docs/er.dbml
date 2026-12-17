@@ -1,0 +1,166 @@
+// Логическая ER-модель системы бронирования сети коворкингов «Coworking Hub»
+// Соответствует полной DDL-схеме schema.sql (PostgreSQL 16).
+// Открывается напрямую в https://dbdiagram.io/d
+
+Project coworking_hub {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Coworking Hub — система управления и бронирования пространств и услуг сети коворкингов.
+    8 нормализованных таблиц, 9 связей по внешним ключам, расширение btree_gist для EXCLUDE-ограничения.
+  '''
+}
+
+// =============================================================================
+// 1. app_user — учётные записи пользователей системы
+// =============================================================================
+Table app_user [headercolor: #1E3A5F] {
+  user_id bigserial [pk, note: 'Суррогатный первичный ключ']
+  email text [not null, unique, note: 'Альтернативный ключ (uq_app_user_email); CHECK формат email с @']
+  full_name text [not null, note: "CHECK (btrim(full_name) <> '')"]
+  role text [not null, default: 'member', note: "CHECK (role IN ('guest', 'member', 'staff', 'admin'))"]
+  is_active boolean [not null, default: true, note: 'Мягкая деактивация для сохранения истории броней']
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'Учётные записи пользователей системы «Coworking Hub» (гости, резиденты, сотрудники, администраторы).'
+}
+
+// =============================================================================
+// 2. user_phone — контактные телефоны пользователя (слабая сущность, 1НФ)
+// =============================================================================
+Table user_phone [headercolor: #0F766E] {
+  user_id bigint [not null, note: 'Часть составного PK; FK -> app_user.user_id ON DELETE CASCADE']
+  phone text [not null, note: "Часть составного PK; формат E.164: CHECK (phone ~ '^\\+[0-9]{10,15}$')"]
+  is_primary boolean [not null, default: false, note: 'Флаг основного номера; не более одного true на пользователя']
+
+  indexes {
+    (user_id, phone) [pk, name: 'pk_user_phone']
+    user_id [unique, name: 'uq_user_phone_primary', note: 'Частичный уникальный индекс: WHERE (is_primary)']
+  }
+
+  Note: 'Контактные номера телефонов пользователей (вынесенный многозначный атрибут, слабая сущность).'
+}
+
+// =============================================================================
+// 3. space — рекурсивная иерархия локаций и пространств коворкинга
+// =============================================================================
+Table space [headercolor: #1E3A5F] {
+  space_id bigserial [pk, note: 'Суррогатный первичный ключ']
+  parent_space_id bigint [null, note: 'Рекурсивная ссылка на родительскую локацию (NULL для корневых филиалов); CHECK (parent_space_id <> space_id)']
+  code text [not null, unique, note: 'Альтернативный ключ (uq_space_code), напр. MSK-F2-A101']
+  name text [not null, note: "CHECK (btrim(name) <> '')"]
+  space_type text [not null, note: "CHECK (space_type IN ('branch', 'zone', 'desk', 'meeting_room', 'conference_hall'))"]
+  is_bookable boolean [not null, default: true, note: 'false для филиалов и общих зон; CHECK (NOT is_bookable OR capacity IS NOT NULL)']
+  capacity int [null, note: 'CHECK (capacity IS NULL OR capacity > 0); обязателен при is_bookable = true']
+  hourly_rate numeric(10,2) [not null, default: 0, note: 'CHECK (hourly_rate >= 0)']
+  status text [not null, default: 'active', note: "CHECK (status IN ('active', 'maintenance', 'archived'))"]
+
+  indexes {
+    parent_space_id [name: 'idx_space_parent_space_id']
+  }
+
+  Note: 'Иерархический справочник локаций и пространств (филиал -> зона -> рабочее место / переговорная / зал).'
+}
+
+// =============================================================================
+// 4. booking — бронирования пространств
+// =============================================================================
+Table booking [headercolor: #1E3A5F] {
+  booking_id bigserial [pk, note: 'Суррогатный первичный ключ']
+  booking_code text [not null, unique, note: "Альтернативный ключ (uq_booking_code); CHECK (booking_code ~ '^BK-[0-9]{4}-[0-9]{4,}$')"]
+  space_id bigint [not null, note: 'FK -> space.space_id ON DELETE RESTRICT']
+  user_id bigint [not null, note: 'Клиент-автор брони; FK -> app_user.user_id ON DELETE RESTRICT']
+  checked_in_by bigint [null, note: 'Сотрудник ресепшн (NULL до check-in); FK -> app_user.user_id ON DELETE SET NULL']
+  booking_period tstzrange [not null, note: 'Полуоткрытый непустой интервал [starts_at, ends_at); CHECK chk_booking_period_valid']
+  guests_count int [not null, default: 1, note: 'CHECK (guests_count > 0)']
+  status text [not null, default: 'pending', note: "CHECK (status IN ('pending', 'confirmed', 'checked_in', 'completed', 'cancelled', 'expired'))"]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    space_id [name: 'idx_booking_space_id']
+    user_id [name: 'idx_booking_user_id']
+    checked_in_by [name: 'idx_booking_checked_in_by']
+    (space_id, booking_period) [type: gist, name: 'excl_booking_no_overlap', note: "EXCLUDE USING gist (space_id WITH =, booking_period WITH &&) WHERE (status IN ('pending', 'confirmed', 'checked_in'))"]
+  }
+
+  Note: 'Бронирования пространств с декларативным запретом пересечений активных интервалов (btree_gist + EXCLUDE).'
+}
+
+// =============================================================================
+// 5. amenity — справочник дополнительных услуг и оборудования
+// =============================================================================
+Table amenity [headercolor: #1E3A5F] {
+  amenity_id bigserial [pk, note: 'Суррогатный первичный ключ']
+  sku text [not null, unique, note: 'Уникальный артикул услуги (uq_amenity_sku), напр. EQ-PROJ-4K']
+  name text [not null, note: "CHECK (btrim(name) <> '')"]
+  unit_price numeric(10,2) [not null, note: 'CHECK (unit_price >= 0)']
+  is_active boolean [not null, default: true]
+
+  Note: 'Справочник дополнительных услуг и оборудования (проекторы, кофе-брейки, гостевой доступ).'
+}
+
+// =============================================================================
+// 6. booking_amenity — состав дополнительных услуг в бронировании (M:N)
+// =============================================================================
+Table booking_amenity [headercolor: #4C1D95] {
+  booking_id bigint [not null, note: 'Часть составного PK; FK -> booking.booking_id ON DELETE CASCADE']
+  amenity_id bigint [not null, note: 'Часть составного PK; FK -> amenity.amenity_id ON DELETE RESTRICT']
+  quantity int [not null, default: 1, note: 'CHECK (quantity > 0)']
+  unit_price_at_booking numeric(10,2) [not null, note: 'Исторический снимок цены услуги на момент брони; CHECK (unit_price_at_booking >= 0)']
+
+  indexes {
+    (booking_id, amenity_id) [pk, name: 'pk_booking_amenity']
+    amenity_id [name: 'idx_booking_amenity_amenity_id']
+  }
+
+  Note: 'Ассоциативная таблица разрешения связи M:N между бронированиями и дополнительными услугами.'
+}
+
+// =============================================================================
+// 7. payment — платежи и финансовые транзакции по бронированиям
+// =============================================================================
+Table payment [headercolor: #1E3A5F] {
+  payment_id bigserial [pk, note: 'Суррогатный первичный ключ']
+  external_tx_id text [not null, unique, note: 'ID транзакции платёжного шлюза (uq_payment_external_tx)']
+  booking_id bigint [not null, note: 'FK -> booking.booking_id ON DELETE RESTRICT']
+  amount numeric(10,2) [not null, note: 'CHECK (amount > 0)']
+  currency char(3) [not null, default: 'RUB', note: "CHECK (currency IN ('RUB', 'USD', 'EUR'))"]
+  status text [not null, default: 'pending', note: "CHECK (status IN ('pending', 'paid', 'failed', 'refunded'))"]
+  paid_at timestamptz [null, note: "Момент оплаты; CHECK (status <> 'paid' OR paid_at IS NOT NULL)"]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    booking_id [name: 'idx_payment_booking_id']
+  }
+
+  Note: 'Платежи по бронированиям (поддерживает предоплату, доплаты и возвраты).'
+}
+
+// =============================================================================
+// 8. payment_item — позиции платёжного чека (слабая сущность)
+// =============================================================================
+Table payment_item [headercolor: #0F766E] {
+  payment_id bigint [not null, note: 'Часть составного PK; FK -> payment.payment_id ON DELETE CASCADE']
+  item_no smallint [not null, note: 'Дискриминатор (частичный ключ) внутри платежа; CHECK (item_no > 0)']
+  description text [not null, note: "CHECK (btrim(description) <> '')"]
+  quantity int [not null, default: 1, note: 'CHECK (quantity > 0)']
+  line_amount numeric(10,2) [not null, note: 'CHECK (line_amount >= 0)']
+
+  indexes {
+    (payment_id, item_no) [pk, name: 'pk_payment_item']
+  }
+
+  Note: 'Позиции детализации платежа / строки чека (слабая сущность с составным ключом payment_id + item_no).'
+}
+
+// =============================================================================
+// Связи (9 внешних ключей строго по полям)
+// =============================================================================
+Ref fk_user_phone_user: user_phone.user_id > app_user.user_id [delete: cascade]
+Ref fk_space_parent: space.parent_space_id > space.space_id [delete: restrict]
+Ref fk_booking_space: booking.space_id > space.space_id [delete: restrict]
+Ref fk_booking_user: booking.user_id > app_user.user_id [delete: restrict]
+Ref fk_booking_checked_in_by: booking.checked_in_by > app_user.user_id [delete: set null]
+Ref fk_booking_amenity_booking: booking_amenity.booking_id > booking.booking_id [delete: cascade]
+Ref fk_booking_amenity_amenity: booking_amenity.amenity_id > amenity.amenity_id [delete: restrict]
+Ref fk_payment_booking: payment.booking_id > booking.booking_id [delete: restrict]
+Ref fk_payment_item_payment: payment_item.payment_id > payment.payment_id [delete: cascade]
