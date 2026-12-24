@@ -4,7 +4,7 @@
 
 Предметная область — система управления и бронирования пространств сети коворкингов **«Coworking Hub»**: иерархия локаций (филиалы, этажи/зоны, рабочие места, переговорные и конференц-залы), учёт пользователей и их телефонов, бронирования с гарантией отсутствия пересечений по времени, дополнительные услуги и оборудование, а также платежи с детализацией по строкам чека.
 
-## Навигация по практическим работам 1–4
+## Навигация по практическим работам 1–6
 
 > Практическая работа 3 соответствует Заданию 3 из Практики 1 («SQL vs NoSQL»), а Практическая работа 4 — Заданию 4 из Практики 1 («Настройка окружения PostgreSQL»).
 
@@ -14,6 +14,8 @@
 | **Практика 2** | Концептуальная и логическая ER-модели (векторные SVG Crow's Foot со связями по полям, DBML, Mermaid); полная DDL-схема с ограничениями; проверка ограничений; анализ ключей; ответы к защите | [docs/er.md](docs/er.md), [docs/er_conceptual.svg](docs/er_conceptual.svg), [docs/er_logical.svg](docs/er_logical.svg), [docs/er.dbml](docs/er.dbml), [schema.sql](schema.sql), [queries/02_constraints.sql](queries/02_constraints.sql), разделы [«Ключи»](#ключи), [«Проверка ограничений (Практика 2)»](#проверка-ограничений-практика-2), [«Ответы на вопросы к защите (Практика 2)»](#ответы-на-вопросы-к-защите-практика-2) |
 | **Практика 3** *(Задание 3 ПР 1)* | Сравнительный анализ SQL vs NoSQL на сценарии хранения журнала аудита бронирований | Раздел [«SQL vs NoSQL»](#sql-vs-nosql) |
 | **Практика 4** *(Задание 4 ПР 1)* | Развёртывание и настройка воспроизводимого окружения PostgreSQL 16 + Adminer в Docker Compose | [docker-compose.yml](docker-compose.yml), [.env.example](.env.example), [init.sql](init.sql), раздел [«Настройка окружения и запуск»](#настройка-окружения-и-запуск) |
+| **Практика 5** | Транзакции, уровни изоляции, deadlock и защита от двойной брони | [docs/concurrency.md](./docs/concurrency.md), [queries/05_concurrency_anomalies.sql](./queries/05_concurrency_anomalies.sql), [queries/05_deadlock.sql](./queries/05_deadlock.sql), [queries/05_double_booking.sql](./queries/05_double_booking.sql), раздел [«Транзакции и конкурентный доступ (Практика 5)»](#транзакции-и-конкурентный-доступ-практика-5) |
+| **Практика 6** | Генерация 300k строк, `EXPLAIN (ANALYZE, BUFFERS)`, сравнение 6 индексов и партиционирование по месяцам | [docs/optimization.md](./docs/optimization.md), [queries/06_generate_data.sql](./queries/06_generate_data.sql), [queries/06_queries_and_indexes.sql](./queries/06_queries_and_indexes.sql), [queries/06_partitioning.sql](./queries/06_partitioning.sql), раздел [«Индексы, EXPLAIN ANALYZE и партиционирование (Практика 6)»](#индексы-explain-analyze-и-партиционирование-практика-6) |
 
 ---
 
@@ -32,10 +34,18 @@
 │   ├── er.md                 # Концептуальная и логическая ER-модели, спецификация полей и обоснование решений
 │   ├── er_conceptual.svg     # Векторная концептуальная ER-диаграмма (6 сущностей, Crow's Foot)
 │   ├── er_logical.svg        # Векторная логическая ER-диаграмма (8 таблиц, 9 связей строго по полям)
-│   └── er.dbml               # Исходник логической схемы в формате DBML для dbdiagram.io
+│   ├── er.dbml               # Исходник логической схемы в формате DBML для dbdiagram.io
+│   ├── concurrency.md        # Отчёт ПР 5: аномалии изоляции (MVCC/SSI), deadlock, защита от двойной брони
+│   └── optimization.md       # Отчёт ПР 6: 300k строк, EXPLAIN ANALYZE, 6 индексов и партиционирование
 └── queries/
-    ├── 01_smoke.sql          # Smoke-тест каркасной БД (SELECT version, вставки, SELECT, негативный FK-тест)
-    └── 02_constraints.sql    # Автотесты всех ограничений schema.sql (73 проверки: PK, UK, FK, CHECK, EXCLUDE)
+    ├── 01_smoke.sql                  # Smoke-тест каркасной БД (SELECT version, вставки, SELECT, негативный FK-тест)
+    ├── 02_constraints.sql            # Автотесты всех ограничений schema.sql (73 проверки: PK, UK, FK, CHECK, EXCLUDE)
+    ├── 05_concurrency_anomalies.sql  # Пошаговые сценарии аномалий (Non-repeatable, Phantom, Lost update, Write skew)
+    ├── 05_deadlock.sql               # Воспроизведение взаимоблокировки и исправление каноническим ORDER BY ... FOR UPDATE
+    ├── 05_double_booking.sql         # Функции book_space_pessimistic и book_space_exclude, тесты гонки и pg_locks
+    ├── 06_generate_data.sql          # Детерминированная генерация 300 000 броней (generate_series) + VACUUM ANALYZE
+    ├── 06_queries_and_indexes.sql    # Бейслайн ДО, сравнение 6 вариантов индексов, антипример низкой селективности
+    └── 06_partitioning.sql           # Партиционирование booking_part по месяцам (14 партиций), pruning и антипаттерн date_trunc
 ```
 
 *(Локальный файл `.env` создаётся из `.env.example` перед запуском и не отслеживается Git.)*
@@ -387,6 +397,78 @@ NOTICE:  PASS [chk_payment_paid_at_consistency] -> new row for relation "payment
 - **`booking_amenity.unit_price_at_booking` (снимок цены против строгой нормализации):** в строго нормализованной модели цена берётся только из `amenity.unit_price`, но тогда любое обновление прайс-листа искажало бы историческую стоимость прошлых броней. Выбрана контролируемая фиксация цены на момент заказа.
 - **`booking.checked_in_by` (`ON DELETE SET NULL`) против `booking.user_id` (`ON DELETE RESTRICT`):** клиентская и финансовая история защищена жёстким `RESTRICT`, тогда как ссылка на сотрудника ресепшн допускает `SET NULL`, чтобы удаление служебной учётной записи не ломало целостность архивных броней.
 - **`booking_event.payload` (`JSONB` против жёстких таблиц под каждый тип события):** базовые атрибуты аудита (`booking_id`, `actor_user_id`, `event_type`, `occurred_at`) строго типизированы и связаны внешними ключами, а разнородные детали событий оставлены в `JSONB`, избегая создания десятка узкоспециализированных таблиц.
+
+---
+
+## Транзакции и конкурентный доступ (Практика 5)
+
+Полный разбор, таблицы пошаговых сессий `T1`/`T2`, серверные логи и срезы `pg_locks` приведены в [docs/concurrency.md](./docs/concurrency.md). Все эксперименты выполнены на `PostgreSQL 16.14` (`default_transaction_isolation = read committed`, `deadlock_timeout = 1s`).
+
+### Ключевые итоги
+
+- **Матрица аномалий в PostgreSQL 16 (MVCC + SSI):**
+  - **Dirty Read** невозможна ни на одном уровне изоляции (`READ UNCOMMITTED` в PostgreSQL эквивалентен `READ COMMITTED`; проверено на незафиксированном `hourly_rate = 9999.00`).
+  - **Non-repeatable Read** (`1800.00 → 2200.00`), **Phantom Read** (`4 → 5` броней) и **Lost Update** (read-modify-write в приложении: `2100.00` вместо `2300.00`; при атомарном `UPDATE ... + delta` потерю предотвращает `EvalPlanQual`) воспроизведены на `READ COMMITTED` и **исчезают уже на `REPEATABLE READ`** (`Snapshot Isolation`, при конфликте обновления возвращается `SQLSTATE 40001`).
+  - **Write Skew** (конкурентная деактивация последних двух `staff`/`admin` `user_id = 3, 4` → `0` активных сотрудников) воспроизведена на `REPEATABLE READ` и устраняется **только на `SERIALIZABLE`** (механизм SSI, `SQLSTATE 40001`).
+- **Реальный deadlock и исправление:**
+  - Обновление `space_id = 4` и `space_id = 5` двумя транзакциями в обратном порядке привело к взаимоблокировке через `1.005 s`: процесс `PID 1886` (`XID 2459`) откачен с `ERROR: 40P01: deadlock detected` (`ShareLock` на `XID 2460`, заблокирован `PID 1893`), выжившая транзакция T2 завершилась `COMMIT`.
+  - Введение канонического порядка блокировок `SELECT ... FROM space WHERE space_id IN (4, 5) ORDER BY space_id FOR UPDATE` (в сочетании с коротким retry на `40P01`/`40001` в приложении) полностью устранило взаимоблокировку даже при удержании `1.2 s > deadlock_timeout` (обе транзакции успешно зафиксировались: `MR-201 = 2000.00`, `DS-205 = 600.00`).
+- **Защита от двойного бронирования (`FOR UPDATE` на `space` vs `EXCLUDE USING gist`):**
+  - На одном и том же слоте (`MR-201`, 2 и 10 конкурентных потоков) оба подхода строго вставляют ровно **1** бронь, остальные получают `CONFLICT` (наивный `SELECT ... FROM booking ... FOR UPDATE` на свободном слоте не работает из-за гонки TOCTOU; в клиентском коде для GiST необходимо перехватывать `23P01` → HTTP `409 Conflict` и делать retry на микросекундный `40P01`).
+  - На **разных непересекающихся слотах** одной комнаты `MR-201` (8 потоков, 24 брони с `50 ms` транзакционной работы) пессимистическая блокировка `FOR UPDATE` сериализует запросы на строке `space` (`17.88 tx/s`, `1.342 s`, `p95 = 461.51 ms`), тогда как декларативный `EXCLUDE USING gist` берёт на `space` лишь совместимый `FOR KEY SHARE` (`blocked_by = {}`) и достигает **`147.83 tx/s` (`0.162 s`, `p95 = 54.83 ms`) — ускорение 8.28×** (снижение `p95` в **8.4×**); в режиме без задержек (100 броней) — **`4 730.60` vs `2 573.13 tx/s` (1.86×)**.
+
+### Воспроизведение (Практика 5)
+
+```bash
+# Подготовка чистого состояния БД и установка функций book_space_pessimistic / book_space_exclude
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < schema.sql
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < queries/02_constraints.sql
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < queries/05_double_booking.sql
+
+# Интерактивные сценарии для двух терминалов psql (T1 и T2):
+#   queries/05_concurrency_anomalies.sql, queries/05_deadlock.sql, тесты A/B/C в queries/05_double_booking.sql
+docker compose exec db psql -U app -d coworking
+docker compose logs db --tail=40   # просмотр серверного лога deadlock
+```
+
+---
+
+## Индексы, EXPLAIN ANALYZE и партиционирование (Практика 6)
+
+Полный отчёт с планами `EXPLAIN (ANALYZE, BUFFERS)`, паспортом всех 6 индексов и разбором механизмов планировщика приведён в [docs/optimization.md](./docs/optimization.md). Эксперимент проведён на **300 000** детерминированно сгенерированных бронированиях (`5 000` пользователей, `100` комнат, 13 месяцев `2025-01 .. 2026-01`, куча `36 MB` / `4 616` страниц, физическая корреляция `1.0000`, генерация + `VACUUM ANALYZE` за `3.21 с`; распределение статусов: `completed` — 75%, `pending` — 1%).
+
+### Сводная таблица «ДО / ПОСЛЕ» (прогретый кэш, `shared read = 0`)
+
+| Запрос | Режим / индекс (размер) | План сканирования | Exec (ms) | Ускорение | Buffers (`hit`) | Снижение I/O | Ключевая деталь |
+|---|---|---|---:|---:|---:|---:|---|
+| **Q1a** (неделя, `&&`) | ДО (`schema.sql`) | `Parallel Seq Scan` | 9.009 | 1.0× | 4 674 | 1.0× | Отброшено `98 133 × 3` строк |
+| **Q1a** | `idx_booking_period_gist` (`24 MB`) | `Bitmap Index/Heap Scan` | **0.739** | **12.2×** | **145** | **32.2×** | `Heap Blocks: exact=87` |
+| **Q1b** (неделя, `lower`) | ДО (`schema.sql`) | `Parallel Seq Scan` | 8.034 | 1.0× | 4 679 | 1.0× | Неверная оценка `rows=1500` |
+| **Q1b** | `idx_booking_starts_brin` (`24 kB`) | `Bitmap Index/Heap Scan` | **0.894** | **9.0×** | **142** | **33.0×** | `lossy=128`, в 84× меньше B-tree |
+| **Q1b** | `idx_booking_starts_btree` (`2 016 kB`) | `Index Scan` | **0.508** | **15.8×** | **93** | **50.3×** | `correlation = 1` |
+| **Q2** (`pending`, июль) | ДО (`excl_booking_no_overlap`) | `Bitmap Index/Heap Scan` | 6.533 | 1.0× | 4 961 | 1.0× | `Removed: 29 752` (99.2%) |
+| **Q2** | `idx_booking_status_starts_btree` (`2 704 kB`) | `Index Scan` | 0.216 | 30.2× | 251 | 19.8× | 0 лишних строк |
+| **Q2** | `idx_booking_pending_starts_partial` (`88 kB`) | `Index Scan` | **0.187** | **34.9×** | **251** | **19.8×** | В **30.7×** компактнее составного |
+| **Q3a** (`RM-015`, июль) | ДО (`idx_booking_space_id`) | `Bitmap Index/Heap Scan` | 2.449 | 1.0× | 3 011 | 1.0× | 3 000 чтений кучи |
+| **Q3a** | `idx_booking_space_starts_inc` (`22 MB`) | **`Index Only Scan`** | **0.055** | **44.5×** | **8** | **376.4×** | **`Heap Fetches: 0`** (Visibility Map) |
+| **Q3b** (все комнаты, июль) | ДО (`schema.sql`) | `Parallel Seq Scan` | 13.161 | 1.0× | 4 761 | 1.0× | `Sort + GroupAggregate` |
+| **Q3b** | `idx_booking_starts_brin` (`24 kB`) | `Bitmap Index/Heap Scan` | 3.760 | 3.5× | 432 | 11.0× | `HashAggregate` (`32 kB`) |
+| **Q3b** | `idx_booking_starts_btree` (`2 016 kB`) | `Index Scan` | **3.173** | **4.15×** | **409** | **11.6×** | `HashAggregate` (`32 kB`) |
+
+- **Антипример низкой селективности (`status = 'completed'`, 75% таблицы):** планировщик осознанно игнорирует составной индекс (`Parallel Seq Scan`: `11.046 ms`, `4 616` буферов) — принудительное использование индекса через `enable_seqscan = off` ухудшает план (`12.576 ms`, `4 819` буферов).
+- **Декларативное партиционирование `booking_part` по месяцам (`PARTITION BY RANGE (starts_at)`, 14 партиций — 13 месячных + `DEFAULT`):**
+  - **Static (plan-time) pruning (`P1`, июль 2025):** прямой `Seq Scan on booking_part_2025_07` без `Append` (1 из 14 партиций) → **`3.428 ms`**, **`431` буфер** (**3.8× быстрее** и **11.0× меньше буферов**, чем бейслайн `Q3b`); с локальным индексом по `RM-015` (`P1b`) → **`0.346 ms`**, `253` буфера (**7.1× быстрее** бейслайна `Q3a`).
+  - **Run-time pruning (`P2`, `PREPARE` + `force_generic_plan`):** отсечение в рантайме с **`Subplans Removed: 13`** (`3.751 ms`, `504` буфера, `Planning Time: 0.009 ms`).
+  - **Антипаттерн `date_trunc('month', starts_at)` (`P3`):** ломает pruning — сканируются **все 14 партиций** (`14.839 ms`, `5 253` буфера — в **4.3× медленнее** и в **12.2× дороже по буферам**, чем `P1`).
+
+### Воспроизведение (Практика 6)
+
+```bash
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < schema.sql
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < queries/06_generate_data.sql
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < queries/06_queries_and_indexes.sql
+docker compose exec -T db psql -U app -d coworking -v ON_ERROR_STOP=1 < queries/06_partitioning.sql
+```
 
 ---
 
